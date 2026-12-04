@@ -6,6 +6,7 @@ import android.graphics.*
 import android.media.projection.*
 import android.os.*
 import android.view.*
+import android.view.WindowManager.LayoutParams
 import android.view.WindowManager.LayoutParams.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.ComposeView
