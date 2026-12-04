@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ChessShovel</string>
+    <string name="notification_channel_id">chessshovel_overlay</string>
+    <string name="notification_channel_name">ChessShovel Overlay</string>
+    <string name="notification_title">ChessShovel Active</string>
+    <string name="notification_text">Tap to open controls</string>
+    <string name="permission_overlay_title">Screen Overlay</string>
+    <string name="permission_overlay_desc">Required to show move hints on top of your chess app</string>
+    <string name="permission_capture_title">Screen Capture</string>
+    <string name="permission_capture_desc">Required to read the board position from your screen</string>
+    <string name="permission_notification_title">Notifications</string>
+    <string name="permission_notification_desc">Required to keep the service running in the background</string>
+</resources>

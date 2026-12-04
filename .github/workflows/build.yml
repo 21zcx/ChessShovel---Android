@@ -1,0 +1,71 @@
+name: Build ChessShovel APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:   # manual trigger button in GitHub UI
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses || true
+
+      - name: Install required SDK components
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - name: Copy Stockfish engine assets
+        # Drop stockfish-19-lite-single.js + .wasm into the repo under
+        # app/src/main/assets/engine/ before pushing.
+        # This step just checks they exist and warns if missing.
+        run: |
+          if [ ! -f "app/src/main/assets/engine/stockfish-19-lite-single.js" ]; then
+            echo "⚠️  WARNING: Stockfish WASM files missing."
+            echo "   Copy stockfish-19-lite-single.js + .wasm from ChessShovel browser extension"
+            echo "   into app/src/main/assets/engine/ before building a release."
+            echo "   The APK will build but the engine won't load until they're added."
+          fi
+
+      - name: Grant Gradle wrapper execute permission
+        run: chmod +x gradlew || true
+
+      - name: Build debug APK
+        run: |
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          ./gradlew assembleDebug --no-daemon --stacktrace
+        env:
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessShovel-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Build release APK (unsigned)
+        run: ./gradlew assembleRelease --no-daemon
+        continue-on-error: true  # skip if no signing config
+
+      - name: Upload release APK (unsigned)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessShovel-release-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 30
+        continue-on-error: true

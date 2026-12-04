@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<script>
+/*
+  ChessShovel Android — Stockfish WebView bridge
+  Loads stockfish-19-lite-single.js (WASM) from the same assets folder.
+  Communicates with Kotlin via ChessShovelEngine JavascriptInterface.
+
+  To wire in the real Stockfish WASM:
+    1. Copy stockfish-19-lite-single.js + .wasm from ChessShovel browser extension
+       into app/src/main/assets/engine/
+    2. The importScripts line below picks them up automatically.
+       The WASM file is loaded via a Blob URL trick since file:// workers are
+       blocked on Android — this bridge handles that.
+*/
+
+const ChessShovelSF = (() => {
+  let sf = null;
+  let ready = false;
+  let currentReqId = null;
+  let currentMultiPV = 1;
+  let topMoves = [];
+  let prevEvalCp = 0;
+
+  // ── Load Stockfish via Worker ──────────────────────────────────
+  function loadEngine() {
+    try {
+      // Fetch the stockfish JS as text then run as inline worker (file:// Worker workaround)
+      fetch('stockfish-19-lite-single.js')
+        .then(r => r.text())
+        .then(src => {
+          const blob = new Blob([src], { type: 'text/javascript' });
+          const url  = URL.createObjectURL(blob);
+          sf = new Worker(url);
+          sf.onmessage = onMessage;
+          sf.onerror   = (e) => ChessShovelEngine.onError('worker error: ' + e.message);
+          sf.postMessage('uci');
+        })
+        .catch(e => {
+          // Fallback: run Stockfish synchronously in page context (slower but works)
+          loadEngineFallback();
+        });
+    } catch(e) {
+      loadEngineFallback();
+    }
+  }
+
+  // Synchronous fallback: eval() the stockfish script into page scope
+  // Not ideal but works when Worker blob URL is blocked
+  function loadEngineFallback() {
+    const script = document.createElement('script');
+    script.src = 'stockfish-19-lite-single.js';
+    script.onload = () => {
+      // Stockfish exports a global Stockfish() factory in some builds
+      if (typeof Stockfish !== 'undefined') {
+        Stockfish().then(engine => {
+          sf = { postMessage: (msg) => engine.postMessage(msg) };
+          engine.addMessageListener(onMessage);
+          engine.postMessage('uci');
+        });
+      }
+    };
+    document.head.appendChild(script);
+  }
+
+  // ── UCI message handler ───────────────────────────────────────
+  function onMessage(evt) {
+    const line = typeof evt === 'string' ? evt : evt.data;
+    if (!line) return;
+
+    if (line.includes('uciok')) {
+      sf.postMessage('setoption name UCI_AnalyseMode value true');
+      sf.postMessage('setoption name MultiPV value ' + currentMultiPV);
+      sf.postMessage('isready');
+      return;
+    }
+
+    if (line.includes('readyok')) {
+      ready = true;
+      ChessShovelEngine.onReady();
+      return;
+    }
+
+    if (!currentReqId) return;
+
+    // Parse "info depth ... score cp/mate ... pv ..."
+    if (line.startsWith('info')) {
+      const mv = parseInfo(line);
+      if (mv) {
+        // Track all multiPV lines
+        const existing = topMoves.findIndex(m => m.rank === mv.rank);
+        if (existing >= 0) topMoves[existing] = mv;
+        else topMoves.push(mv);
+      }
+      return;
+    }
+
+    // "bestmove e2e4 ponder e7e5"
+    if (line.startsWith('bestmove')) {
+      const parts = line.split(' ');
+      const bestMove = parts[1] || '';
+      const ponder   = parts[3] || '';
+
+      topMoves.sort((a, b) => a.rank - b.rank);
+
+      const best = topMoves[0] || {};
+      const result = JSON.stringify({
+        reqId:      currentReqId,
+        bestMove:   bestMove,
+        ponder:     ponder,
+        evalCp:     best.evalCp || 0,
+        mateIn:     best.mateIn || null,
+        depth:      best.depth  || 0,
+        wdl:        best.wdl    || null,
+        topMoves:   topMoves,
+        prevEvalCp: prevEvalCp,
+      });
+
+      prevEvalCp = best.evalCp || 0;
+      currentReqId = null;
+      topMoves = [];
+
+      ChessShovelEngine.onResult(result);
+    }
+  }
+
+  function parseInfo(line) {
+    const depthM = /depth (\d+)/.exec(line);
+    const pvM    = / pv ([a-h][1-8][a-h][1-8]\w*)/.exec(line);
+    const mpvM   = /multipv (\d+)/.exec(line);
+    if (!pvM) return null;
+
+    const scoreM   = /score cp (-?\d+)/.exec(line);
+    const mateM    = /score mate (-?\d+)/.exec(line);
+    const wdlM     = /wdl (\d+) (\d+) (\d+)/.exec(line);
+
+    return {
+      uci:    pvM[1],
+      evalCp: scoreM ? parseInt(scoreM[1]) : 0,
+      mateIn: mateM  ? parseInt(mateM[1])  : null,
+      depth:  depthM ? parseInt(depthM[1]) : 0,
+      wdl:    wdlM   ? [parseInt(wdlM[1]), parseInt(wdlM[2]), parseInt(wdlM[3])] : null,
+      rank:   mpvM   ? parseInt(mpvM[1])   : 1,
+    };
+  }
+
+  // ── Public API ────────────────────────────────────────────────
+  function analyze({ reqId, fen, depth, elo, multiPV, style }) {
+    if (!ready || !sf) {
+      ChessShovelEngine.onError('engine not ready');
+      return;
+    }
+
+    currentReqId   = reqId;
+    currentMultiPV = multiPV || 1;
+    topMoves = [];
+
+    sf.postMessage('stop');
+    sf.postMessage('setoption name MultiPV value ' + currentMultiPV);
+
+    // Elo handicap (matches ChessShovel browser extension behaviour)
+    if (elo >= 1320) {
+      sf.postMessage('setoption name UCI_LimitStrength value true');
+      sf.postMessage('setoption name UCI_Elo value ' + elo);
+    } else {
+      sf.postMessage('setoption name UCI_LimitStrength value false');
+    }
+
+    sf.postMessage('position fen ' + fen);
+    sf.postMessage('go depth ' + depth);
+  }
+
+  function stop() {
+    if (sf) sf.postMessage('stop');
+    currentReqId = null;
+    topMoves = [];
+  }
+
+  // Boot
+  loadEngine();
+
+  return { analyze, stop };
+})();
+</script>
+</body>
+</html>
