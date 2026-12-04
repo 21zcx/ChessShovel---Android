@@ -3,7 +3,7 @@ name: Build ChessShovel APK
 on:
   push:
     branches: [ main, master ]
-  workflow_dispatch:   # manual trigger button in GitHub UI
+  workflow_dispatch:
 
 jobs:
   build:
@@ -20,34 +20,29 @@ jobs:
           distribution: 'temurin'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Install required SDK components
         run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          # Use pre-installed sdkmanager on ubuntu-latest
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -f "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find $ANDROID_HOME -name sdkmanager 2>/dev/null | head -1)
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
-      - name: Copy Stockfish engine assets
-        # Drop stockfish-19-lite-single.js + .wasm into the repo under
-        # app/src/main/assets/engine/ before pushing.
-        # This step just checks they exist and warns if missing.
+      - name: Check Stockfish assets
         run: |
           if [ ! -f "app/src/main/assets/engine/stockfish-19-lite-single.js" ]; then
-            echo "⚠️  WARNING: Stockfish WASM files missing."
-            echo "   Copy stockfish-19-lite-single.js + .wasm from ChessShovel browser extension"
-            echo "   into app/src/main/assets/engine/ before building a release."
-            echo "   The APK will build but the engine won't load until they're added."
+            echo "WARNING: Stockfish WASM files missing — engine won't load until added."
           fi
 
-      - name: Grant Gradle wrapper execute permission
-        run: chmod +x gradlew || true
+      - name: Grant Gradle execute permission
+        run: chmod +x gradlew
 
       - name: Build debug APK
-        run: |
-          export ANDROID_SDK_ROOT=$ANDROID_HOME
-          ./gradlew assembleDebug --no-daemon --stacktrace
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
         env:
           ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
 
@@ -60,7 +55,7 @@ jobs:
 
       - name: Build release APK (unsigned)
         run: ./gradlew assembleRelease --no-daemon
-        continue-on-error: true  # skip if no signing config
+        continue-on-error: true
 
       - name: Upload release APK (unsigned)
         uses: actions/upload-artifact@v4
