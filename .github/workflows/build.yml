@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,15 +25,8 @@ jobs:
       - name: Set up Android SDK
         run: |
           SDKMANAGER=$(find $ANDROID_HOME -name sdkmanager 2>/dev/null | head -1)
-          echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
-
-      - name: Check Stockfish assets
-        run: |
-          if [ ! -f "app/src/main/assets/engine/stockfish-19-lite-single.js" ]; then
-            echo "WARNING: Stockfish WASM files missing — engine won't load until added."
-          fi
 
       - name: Grant Gradle execute permission
         run: chmod +x gradlew
@@ -41,21 +37,28 @@ jobs:
       - name: Build debug APK
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: ChessShovel-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
-
       - name: Build release APK (unsigned)
         run: ./gradlew assembleRelease --no-daemon
         continue-on-error: true
 
-      - name: Upload release APK (unsigned)
-        uses: actions/upload-artifact@v4
+      - name: Get short commit SHA
+        id: vars
+        run: echo "sha=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
+
+      - name: Create GitHub Release and upload APK
+        uses: softprops/action-gh-release@v2
         with:
-          name: ChessShovel-release-unsigned
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
-          retention-days: 30
-        continue-on-error: true
+          tag_name: build-${{ steps.vars.outputs.sha }}
+          name: "ChessShovel ${{ steps.vars.outputs.sha }}"
+          body: |
+            Auto-built from commit ${{ github.sha }}
+
+            **Install:** enable *Install unknown apps* in Android settings, then tap the APK.
+
+            > Stockfish 19 Lite engine included. Drop the orb on any chess board, tap it, scan.
+          files: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release-unsigned.apk
+          fail_on_unmatched_files: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
